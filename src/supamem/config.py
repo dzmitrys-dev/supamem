@@ -174,6 +174,10 @@ class ResolvedConfig:
     hook_inject_k: int = 5
     hook_min_score: float = 2.5
     hook_shadow_task_query: bool = True
+    # v0.4.0a7 — task text as the PRIMARY edit-hook query; the path query becomes the
+    # journaled shadow control (owner decision 2026-12-12). Default False keeps the old
+    # behavior until the config knob is enabled after the install.
+    hook_task_query_primary: bool = False
     # v0.4.0a5 — optional code-target globs ([supamem.hook] target_globs). Empty keeps
     # the default heuristic (paths under src/ or tests/); non-empty replaces it with an
     # any-match fnmatch over the repo-relative posix path (e.g. ["packages/**"]) — revives
@@ -252,6 +256,7 @@ class ConfigChain:
     hook_inject_k: Source = "default"
     hook_min_score: Source = "default"
     hook_shadow_task_query: Source = "default"
+    hook_task_query_primary: Source = "default"
     hook_target_globs: Source = "default"
     mcp_model_idle_minutes: Source = "default"
     daemon_enabled: Source = "default"
@@ -273,6 +278,7 @@ _NESTED_TABLES: list[tuple[str, dict[str, str]]] = [
             "inject_k": "hook_inject_k",
             "min_score": "hook_min_score",
             "shadow_task_query": "hook_shadow_task_query",
+            "task_query_primary": "hook_task_query_primary",
             "target_globs": "hook_target_globs",
         },
     ),
@@ -931,6 +937,11 @@ def load_config(cwd: Path | None = None) -> tuple[ResolvedConfig, ConfigChain]:
     if not isinstance(cfg.hook_shadow_task_query, bool):
         _hook_gate(
             f"shadow_task_query={cfg.hook_shadow_task_query!r} must be a TOML bool "
+            '(true / false — strings like "false" are rejected, they are truthy)'
+        )
+    if not isinstance(cfg.hook_task_query_primary, bool):
+        _hook_gate(
+            f"task_query_primary={cfg.hook_task_query_primary!r} must be a TOML bool "
             '(true / false — strings like "false" are rejected, they are truthy)'
         )
 

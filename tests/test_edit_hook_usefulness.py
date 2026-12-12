@@ -655,6 +655,18 @@ def test_hook_config_defaults() -> None:
     assert cfg.hook_inject_k == 5
     assert cfg.hook_min_score == 2.5
     assert cfg.hook_shadow_task_query is True
+    assert cfg.hook_task_query_primary is False
+
+
+def test_task_query_primary_config_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from supamem.config import load_config
+
+    monkeypatch.delenv("SUPAMEM_CONFIG", raising=False)
+    (tmp_path / ".supamem").mkdir()
+    (tmp_path / ".supamem" / "config.toml").write_text("[supamem]\n[supamem.hook]\ntask_query_primary = true\n")
+    cfg, chain = load_config(tmp_path)
+    assert cfg.hook_task_query_primary is True
+    assert chain.hook_task_query_primary != "default"
 
 
 # ---- 11. run_index warnings -------------------------------------------------------------------------------------
@@ -1027,6 +1039,8 @@ def test_prose_mention_requires_boundary_anchored_basename() -> None:
         ('min_score = "x"', "min_score"),
         ('shadow_task_query = "false"', "shadow_task_query"),
         ("shadow_task_query = 1", "shadow_task_query"),
+        ('task_query_primary = "false"', "task_query_primary"),
+        ("task_query_primary = 1", "task_query_primary"),
     ],
 )
 def test_hook_config_rejects_invalid_values(
