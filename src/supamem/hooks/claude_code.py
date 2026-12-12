@@ -597,34 +597,30 @@ def _journal_row(
 def _shadow_result(
     backend: _HookBackend | TunedHybridBackend,
     *,
-    base_query: str,
-    transcript_path: str,
+    query: str,
     root: Path,
     min_score: float,
     fetch_k: int,
     inject_k: int,
     seen: set[str],
 ) -> dict[str, Any] | None:
-    """Query `task text + path tokens` through the SAME filters; journaled, never emitted.
+    """Run the CONTROL query through the SAME filters; journaled, never emitted.
 
-    COST NOTE (review round 2026-11-14, owner accepts the latency): with
-    ``shadow_task_query = true`` every code-target edit runs a SECOND full retrieval
-    (embed + query + rerank) on top of the main path query — the shadow keeps running
-    even when the main path injects nothing, because that exactly is the comparison the
-    metric needs (does the task text find what the path tokens miss?). Roughly doubles
-    the backend work per edit; disable with ``[supamem.hook] shadow_task_query = false``
-    once ``shadow_use_rate`` justifies (or refutes) the channel.
+    The caller chooses the two queries: with ``task_query_primary = false`` the primary is
+    path-only and this control is `task text + path tokens` (the 2026-11-14 comparison);
+    with ``task_query_primary = true`` (owner 2026-12-12) the roles are inverted and this
+    control uses the path tokens only. COST NOTE: with ``shadow_task_query = true`` every
+    code-target edit with a readable transcript runs a SECOND full retrieval (embed +
+    query + rerank), even when the primary injects nothing — that is the comparison the
+    metric needs. Roughly doubles backend work; disable the control with
+    ``[supamem.hook] shadow_task_query = false`` once the use rates justify it.
     """
     try:
-        task = last_user_task_text(Path(transcript_path))
-        if not task:
-            return None
-        shadow_query = f"{task} {base_query}".strip()
         with _models_offline():
-            raw = backend.query(shadow_query, k=fetch_k)
+            raw = backend.query(query, k=fetch_k)
         kept, _deduped, _dropped = _filter_chunks(raw, root, min_score=min_score, seen=seen)
         return {
-            "query": shadow_query,
+            "query": query,
             "chunks": [
                 {
                     "source": c.source_path or c.file_path or "?",
@@ -710,6 +706,16 @@ def run(file_path: Path, config: ResolvedConfig, payload: dict[str, Any] | None 
         inject_k = int(_hook_setting(config, "inject_k", _INJECT_K))
         min_score = float(_hook_setting(config, "min_score", _MIN_SCORE))
         shadow_on = bool(_hook_setting(config, "shadow_task_query", _SHADOW_TASK_QUERY))
+        task_primary = bool(_hook_setting(config, "task_query_primary", False))
+
+        primary_query = query
+        shadow_query = ""
+        if transcript_path:
+            task = last_user_task_text(Path(transcript_path))
+            if task:
+                shadow_query = f"{task} {query}".strip()
+                if task_primary:
+                    primary_query, shadow_query = shadow_query, query
 
         try:
             backend: _HookBackend
@@ -717,11 +723,11 @@ def run(file_path: Path, config: ResolvedConfig, payload: dict[str, Any] | None 
                 backend = _get_backend(
                     config
                 )  # construction stays cache-only too (field report 2026-11-06)
-                raw = backend.query(query, k=fetch_k)
+                raw = backend.query(primary_query, k=fetch_k)
         except Exception as exc:  # noqa: BLE001 — fail-soft
             log.warning("supamem hook claude_code: backend failed: %s", exc)
             journal(
-                query=query,
+                query=primary_query,
                 chunks=[],
                 empty=True,
                 deduped=0,
@@ -739,13 +745,12 @@ def run(file_path: Path, config: ResolvedConfig, payload: dict[str, Any] | None 
         shadow = None
         if (
             shadow_on
-            and transcript_path
+            and shadow_query
             and (time.perf_counter() - t0) < _SHADOW_SKIP_AFTER_S
         ):
             shadow = _shadow_result(
                 backend,
-                base_query=query,
-                transcript_path=transcript_path,
+                query=shadow_query,
                 root=root,
                 min_score=min_score,
                 fetch_k=fetch_k,
@@ -770,7 +775,7 @@ def run(file_path: Path, config: ResolvedConfig, payload: dict[str, Any] | None 
             }
         )
         journal(
-            query=query,
+            query=primary_query,
             chunks=final,
             empty=not final,
             deduped=deduped,

@@ -393,6 +393,47 @@ def test_shadow_task_query_journaled_but_never_emitted(
     assert b.query.call_count == 3  # 2 main + 1 shadow before, only main now
 
 
+def test_task_text_primary_path_query_shadow_control(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import supamem.hooks.claude_code as hook
+    import supamem.hooks.claude_code as cc
+
+    proj = _project(tmp_path)
+    for name in ("main", "task"):
+        (proj / "docs" / f"{name}.md").write_text("# A\n")
+    path_ch = _chunk(str(proj / "docs" / "main.md"), "Path query body.", score=4.0, rerank=4.0)
+    task_ch = _chunk(str(proj / "docs" / "task.md"), "Task query body.", score=4.0, rerank=4.0)
+    b = MagicMock()
+    b.query.side_effect = lambda q, k=10: [task_ch] if "arena" in q else [path_ch]
+    monkeypatch.setattr(cc, "_get_backend", lambda cfg: b)
+    monkeypatch.setattr(cc, "_touch_marker", lambda *a, **k: None)
+    monkeypatch.chdir(proj)
+    payload = {
+        "session_id": "s6-task-primary",
+        "cwd": str(proj),
+        "transcript_path": str(_transcript(tmp_path)),
+    }
+    cfg = _cfg()
+    cfg.hook_task_query_primary = True
+    assert hook.run(proj / "src" / "x.py", cfg, payload=payload) == 0
+    out = capsys.readouterr().out
+    ctx = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "docs/task.md" in ctx, "the emitted context must come from the task-primary query"
+    row = _journal_rows()[-1]
+    assert "respawn bug" in row["query"]
+    assert row["shadow"] is not None
+    assert "respawn bug" not in row["shadow"]["query"], "the shadow must be path-only"
+    assert row["shadow"]["chunks"][0]["source"].endswith("main.md")
+    assert b.query.call_count == 2
+
+    cfg.hook_shadow_task_query = False
+    assert hook.run(proj / "src" / "y.py", cfg, payload=payload) == 0
+    capsys.readouterr()
+    assert _journal_rows()[-1]["shadow"] is None
+    assert b.query.call_count == 3  # one task-primary query per edit, no shadow
+
+
 def test_shadow_survives_a_broken_transcript(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
